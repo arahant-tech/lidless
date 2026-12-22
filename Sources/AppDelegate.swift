@@ -6,6 +6,7 @@ import UserNotifications
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum Key {
         static let acOnly = "acOnly"
+        static let rightCommandSwitch = "rightCommandSwitch"
         /// 우리가 disablesleep 을 켜 둔 상태인지. 정상 종료 시 false 로 돌아온다.
         /// 다음 실행 때 true 로 남아 있으면 비정상 종료였다는 뜻이다.
         static let didDisableSleep = "didDisableSleep"
@@ -17,10 +18,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let toggleItem = NSMenuItem()
     private let acOnlyItem = NSMenuItem()
     private let loginItem = NSMenuItem()
+    private let languageItem = NSMenuItem()
 
     private let eye = EyeAnimator()
     private let power = PowerMonitor()
     private var hotKey: HotKey?
+    private var languageKey: HotKey?
     private var signalSources: [DispatchSourceSignal] = []
 
     private var isActive = false
@@ -29,6 +32,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var acOnly: Bool {
         get { UserDefaults.standard.bool(forKey: Key.acOnly) }
         set { UserDefaults.standard.set(newValue, forKey: Key.acOnly) }
+    }
+
+    private var rightCommandSwitch: Bool {
+        get { UserDefaults.standard.bool(forKey: Key.rightCommandSwitch) }
+        set { UserDefaults.standard.set(newValue, forKey: Key.rightCommandSwitch) }
     }
 
     private var canActivate: Bool { !(acOnly && !onAC) }
@@ -53,6 +61,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotKey = HotKey(keyCode: kVK_ANSI_E, modifiers: cmdKey | optionKey | controlKey) { [weak self] in
             self?.toggle()
         }
+        UserDefaults.standard.register(defaults: [Key.rightCommandSwitch: true])
+        applyLanguageKey()
+        // 잠에서 깨면 키 매핑이 풀려 있을 수 있어 다시 적용한다
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
+
         installSignalHandlers()
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
 
@@ -60,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        RightCommandRemap.setEnabled(false)
         // 앱이 꺼지면 반드시 원래대로. disablesleep 은 재부팅해도 남는 설정이다.
         if isActive {
             SleepController.setSleepDisabled(false)
@@ -174,6 +189,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         render(animated: false)
     }
 
+    // MARK: - 오른쪽 ⌘ 언어 전환
+
+    /// 오른쪽 ⌘ → F18 로 바꾸고, F18 을 언어 전환 단축키로 쓴다.
+    @discardableResult
+    private func applyLanguageKey() -> Bool {
+        languageKey = nil
+        guard rightCommandSwitch else { return RightCommandRemap.setEnabled(false) }
+
+        languageKey = HotKey(keyCode: kVK_F18, modifiers: 0) { InputSource.selectNext() }
+        guard languageKey != nil, RightCommandRemap.setEnabled(true) else {
+            languageKey = nil
+            RightCommandRemap.setEnabled(false)
+            return false
+        }
+        return true
+    }
+
+    @objc private func didWake() {
+        if languageKey != nil { RightCommandRemap.setEnabled(true) }
+    }
+
+    @objc private func toggleLanguageKey() {
+        rightCommandSwitch.toggle()
+        if !applyLanguageKey() {
+            rightCommandSwitch = false
+            showError("오른쪽 ⌘ 설정을 바꾸지 못했습니다.", detail: "다른 키보드 설정 앱이 오른쪽 ⌘ 를 쓰고 있는지 확인해 주세요.")
+        }
+        updateMenu()
+    }
+
     // MARK: - 메뉴
 
     private func buildMenu() {
@@ -194,6 +239,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loginItem.action = #selector(toggleLoginItem)
         loginItem.target = self
 
+        languageItem.title = "오른쪽 ⌘ 로 언어 전환"
+        languageItem.action = #selector(toggleLanguageKey)
+        languageItem.target = self
+
         let reinstall = NSMenuItem(title: "권한 다시 등록…", action: #selector(reinstallPermission), keyEquivalent: "")
         reinstall.target = self
 
@@ -202,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.items = [
             statusLine, toggleItem, .separator(),
             acOnlyItem, loginItem, .separator(),
+            languageItem, .separator(),
             reinstall, quit,
         ]
     }
@@ -221,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toggleItem.state = isActive ? .on : .off
         toggleItem.isEnabled = isActive || canActivate
         acOnlyItem.state = acOnly ? .on : .off
+        languageItem.state = languageKey != nil ? .on : .off
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
     }
 
