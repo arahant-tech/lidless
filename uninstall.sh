@@ -5,6 +5,7 @@ set -u
 pkill -TERM -x Lidless 2>/dev/null && sleep 0.5
 sudo /usr/bin/pmset -a disablesleep 0
 sudo /bin/rm -f /etc/sudoers.d/lidless
+/usr/bin/tccutil reset Accessibility com.ryu.lidless >/dev/null 2>&1 || true
 rm -rf /Applications/Lidless.app
 defaults delete com.ryu.lidless 2>/dev/null || true
 

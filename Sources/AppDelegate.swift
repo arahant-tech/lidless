@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum Key {
         static let acOnly = "acOnly"
         static let rightCommandSwitch = "rightCommandSwitch"
+        static let reverseMouseScroll = "reverseMouseScroll"
         /// 우리가 disablesleep 을 켜 둔 상태인지. 정상 종료 시 false 로 돌아온다.
         /// 다음 실행 때 true 로 남아 있으면 비정상 종료였다는 뜻이다.
         static let didDisableSleep = "didDisableSleep"
@@ -19,9 +20,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let acOnlyItem = NSMenuItem()
     private let loginItem = NSMenuItem()
     private let languageItem = NSMenuItem()
+    private let scrollItem = NSMenuItem()
 
     private let eye = EyeAnimator()
     private let power = PowerMonitor()
+    private let scroll = ScrollReverser()
     private var hotKey: HotKey?
     private var languageKey: HotKey?
     private var signalSources: [DispatchSourceSignal] = []
@@ -37,6 +40,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var rightCommandSwitch: Bool {
         get { UserDefaults.standard.bool(forKey: Key.rightCommandSwitch) }
         set { UserDefaults.standard.set(newValue, forKey: Key.rightCommandSwitch) }
+    }
+
+    private var reverseMouseScroll: Bool {
+        get { UserDefaults.standard.bool(forKey: Key.reverseMouseScroll) }
+        set { UserDefaults.standard.set(newValue, forKey: Key.reverseMouseScroll) }
     }
 
     private var canActivate: Bool { !(acOnly && !onAC) }
@@ -63,6 +71,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         UserDefaults.standard.register(defaults: [Key.rightCommandSwitch: true])
         applyLanguageKey()
+
+        scroll.onStatusChange = { [weak self] in self?.updateMenu() }
+        scroll.onPermissionGranted = { [weak self] in
+            self?.notify("마우스 스크롤 권한을 확인했어요", "이제 마우스로 스크롤하면 반대로 움직여요. 트랙패드는 그대로예요.")
+        }
+        scroll.start()
+        if reverseMouseScroll {
+            scroll.setEnabled(true)
+            if !ScrollReverser.hasPermission { ScrollReverser.requestPermission() }
+        }
+
         // 잠에서 깨면 키 매핑이 풀려 있을 수 있어 다시 적용한다
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
@@ -135,7 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             guard ensurePermission() else { return }
             guard SleepController.setSleepDisabled(true) else {
-                showError("잠자기 방지를 켜지 못했습니다.", detail: "메뉴의 '권한 다시 등록…'을 눌러 보세요.")
+                showError("잠자기 방지를 켜지 못했습니다.", detail: "메뉴의 '잠자기 방지 권한 다시 등록…'을 눌러 보세요.")
                 return
             }
         } else {
@@ -208,6 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func didWake() {
         if languageKey != nil { RightCommandRemap.setEnabled(true) }
+        scroll.refresh()
     }
 
     @objc private func toggleLanguageKey() {
@@ -217,6 +237,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             showError("오른쪽 ⌘ 설정을 바꾸지 못했습니다.", detail: "다른 키보드 설정 앱이 오른쪽 ⌘ 를 쓰고 있는지 확인해 주세요.")
         }
         updateMenu()
+    }
+
+    // MARK: - 마우스 스크롤 방향
+
+    @objc private func toggleMouseScroll() {
+        let turningOn = !reverseMouseScroll
+        if scroll.status == .needsPermission || (turningOn && !ScrollReverser.hasPermission) {
+            askScrollPermission()
+        } else {
+            setMouseScroll(turningOn)
+        }
+    }
+
+    private func setMouseScroll(_ on: Bool) {
+        reverseMouseScroll = on
+        scroll.setEnabled(on)
+    }
+
+    private func askScrollPermission() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "마우스 스크롤 권한이 필요해요"
+        alert.informativeText = """
+        마우스 스크롤만 골라서 방향을 바꾸려면 '\(ScrollReverser.permissionName)' 권한이 있어야 해요.
+
+        1. 아래 '시스템 설정 열기'를 누르세요.
+        2. 목록에서 Lidless를 찾아 스위치를 켜세요.
+
+        켜면 몇 초 안에 바로 적용돼요. 앱을 다시 열 필요는 없어요.
+        """
+        alert.addButton(withTitle: "시스템 설정 열기")
+        alert.addButton(withTitle: reverseMouseScroll ? "기능 끄기" : "취소")
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            setMouseScroll(false)
+            return
+        }
+        ScrollReverser.requestPermission()
+        setMouseScroll(true)
+        ScrollReverser.openPermissionSettings()
     }
 
     // MARK: - 메뉴
@@ -243,7 +302,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         languageItem.action = #selector(toggleLanguageKey)
         languageItem.target = self
 
-        let reinstall = NSMenuItem(title: "권한 다시 등록…", action: #selector(reinstallPermission), keyEquivalent: "")
+        scrollItem.action = #selector(toggleMouseScroll)
+        scrollItem.target = self
+
+        let reinstall = NSMenuItem(title: "잠자기 방지 권한 다시 등록…", action: #selector(reinstallPermission), keyEquivalent: "")
         reinstall.target = self
 
         let quit = NSMenuItem(title: "Lidless 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -251,7 +313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.items = [
             statusLine, toggleItem, .separator(),
             acOnlyItem, loginItem, .separator(),
-            languageItem, .separator(),
+            languageItem, scrollItem, .separator(),
             reinstall, quit,
         ]
     }
@@ -272,6 +334,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toggleItem.isEnabled = isActive || canActivate
         acOnlyItem.state = acOnly ? .on : .off
         languageItem.state = languageKey != nil ? .on : .off
+        let scrollTitle = "마우스 스크롤 방향 반대로"
+        switch scroll.status {
+        case .off: (scrollItem.title, scrollItem.state) = (scrollTitle, .off)
+        case .running: (scrollItem.title, scrollItem.state) = (scrollTitle, .on)
+        case .noMouse: (scrollItem.title, scrollItem.state) = ("\(scrollTitle) (연결된 마우스 없음)", .on)
+        case .needsPermission: (scrollItem.title, scrollItem.state) = ("\(scrollTitle) (권한 필요)", .mixed)
+        }
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
     }
 
